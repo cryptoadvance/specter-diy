@@ -165,6 +165,7 @@ SIMULATOR_WORKFLOW_INPUTS = (
     "head_sha",
     "head_ref",
     "source_updated_at",
+    "force_rebuild",
 )
 APPROVAL_WORKFLOW_INPUTS = ("pr_number", "head_sha", "source_updated_at")
 
@@ -324,7 +325,11 @@ def dispatch_to_service(request, simulator, token, workflow=SIMULATOR_WORKFLOW):
     if not isinstance(branch, str) or not valid_ref(branch):
         raise RuntimeError("Web Simulator has no valid default branch")
     if workflow == SIMULATOR_WORKFLOW:
-        inputs = {key: str(request[key]) for key in SIMULATOR_WORKFLOW_INPUTS}
+        inputs = {key: str(request[key]) for key in SIMULATOR_WORKFLOW_INPUTS
+                  if key != "force_rebuild"}
+        # Optional input; older callers still default to normal deduplication.
+        if request.get("force_rebuild") is True:
+            inputs["force_rebuild"] = "true"
     elif workflow == APPROVAL_WORKFLOW:
         inputs = {key: str(request[key]) for key in APPROVAL_WORKFLOW_INPUTS}
     elif workflow == AUTO_MODE_WORKFLOW:
@@ -416,7 +421,6 @@ def main():
             simulator.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower()):
         raise ValueError("invalid paired simulator repository")
     action = "build"
-    invalid_auto_comment = None
     if event_name == "issue_comment":
         command = comment_command_valid(env, token)
         if command is None:
@@ -428,17 +432,8 @@ def main():
         if checked is None:
             return
         number, pr = checked
-        # The pull_request_target synchronize event owns builds for auto-approved
-        # PRs. Avoid dispatching the same SHA again when native CI also starts.
-        try:
-            approved, invalid_auto_comment = auto_build_status(repository, number, pr, token, simulator)
-        except (RuntimeError, ValueError, TypeError, KeyError):
-            # The native CI route is independently authorized. State outages
-            # must not suppress it; a duplicate is safer than a missing build.
-            print("Auto-mode lookup unavailable; continuing authorized native CI dispatch", file=sys.stderr)
-            approved = False
-        if approved:
-            return
+        # Native CI is independently authorized. The simulator deduplicates
+        # identical requests after acquiring its per-PR workflow lock.
     else:
         number = int(env["PR_NUMBER"])
         if event_name == "workflow_dispatch" and not has_write_access(
@@ -456,17 +451,15 @@ def main():
     request = request_from_environment(env)
     if not current(request, token):
         return
+    # Explicit maintainer rebuilds must not be deduplicated. Auto-approval
+    # and native CI requests may reuse a confirmed identical preview.
+    if event_name == "workflow_dispatch" or (event_name == "issue_comment" and command == ONCE_COMMAND):
+        request["force_rebuild"] = True
 
     dispatch_token = env["WEB_SIMULATOR_DISPATCH_TOKEN"]
     if event_name == "issue_comment" and command == AUTO_COMMAND:
         dispatch_to_service({"pr_number": number, "comment_id": env["COMMENT_ID"], "action": "set"},
                             simulator, dispatch_token, AUTO_MODE_WORKFLOW)
-    if event_name == "workflow_run" and invalid_auto_comment:
-        try:
-            dispatch_to_service({"pr_number": number, "comment_id": invalid_auto_comment, "action": "clear"},
-                                simulator, dispatch_token, AUTO_MODE_WORKFLOW)
-        except RuntimeError:
-            print("Auto-mode display refresh failed; continuing authorized native CI dispatch", file=sys.stderr)
     if event_name == "pull_request_target" and action == "build":
         approved, comment_id = (False, None)
         if env.get("GITHUB_EVENT_ACTION") == "synchronize":

@@ -130,6 +130,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(body["inputs"]["head_sha"], HEAD)
         self.assertEqual(body["inputs"]["base_sha"], BASE_SHA)
         self.assertEqual(body["inputs"]["pr_number"], "391")
+        self.assertNotIn("force_rebuild", body["inputs"])
 
     def test_pending_or_unrelated_ci_cannot_start_build(self):
         for run in (ci_run(status="completed", conclusion="action_required"),
@@ -171,6 +172,7 @@ class DispatchTests(unittest.TestCase):
     def test_maintainer_build_command_bypasses_native_gate(self):
         self.invoke("issue_comment", PR_NUMBER="391", COMMENT_ID="55")
         self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.posts()[0][3]["inputs"]["force_rebuild"], "true")
         self.assertIn("/preview.yml/dispatches", self.posts()[0][1])
 
     def test_read_only_cannot_dispatch(self):
@@ -200,6 +202,7 @@ class DispatchTests(unittest.TestCase):
     def test_workflow_dispatch_requires_writer(self):
         self.invoke("workflow_dispatch", PR_NUMBER="391")
         self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.posts()[0][3]["inputs"]["force_rebuild"], "true")
         self.calls = []
         self.permission = "read"
         self.invoke("workflow_dispatch", PR_NUMBER="391")
@@ -212,6 +215,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 2)
         self.assertIn("/auto-mode.yml/dispatches", self.posts()[0][1])
         self.assertIn("/preview.yml/dispatches", self.posts()[1][1])
+        self.assertNotIn("force_rebuild", self.posts()[1][3]["inputs"])
 
     def test_read_only_build_auto_comment_cannot_trigger(self):
         self.command_body = "/build-auto"
@@ -255,10 +259,14 @@ class DispatchTests(unittest.TestCase):
         self.assertFalse(any("/issues/391/comments?" in c[1] for c in self.calls))
         self.assertFalse(any(c[1] == "/graphql" and "issueComments" in c[3]["query"] for c in self.calls))
 
-    def test_native_ci_does_not_duplicate_auto_build(self):
+    def test_native_ci_dispatches_independently_of_auto_approval(self):
         self.comments = [self.auto_comment()]
         self.invoke("workflow_run")
-        self.assertFalse(self.posts())
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("/preview.yml/dispatches", self.posts()[0][1])
+        self.assertNotIn("force_rebuild", self.posts()[0][3]["inputs"])
+        self.assertFalse(any("/contents/.preview-state/" in c[1] or c[1] == "/graphql"
+                             for c in self.calls))
 
     def test_close_cancels_auto_and_dispatches_cleanup(self):
         self.comments = [self.auto_comment()]
@@ -278,9 +286,9 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("/approval.yml/dispatches", self.posts()[1][1])
         self.calls.clear()
         self.invoke("workflow_run")
-        self.assertEqual(len(self.posts()), 2)
-        self.assertIn("/auto-mode.yml/dispatches", self.posts()[0][1])
-        self.assertIn("/preview.yml/dispatches", self.posts()[1][1])
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("/preview.yml/dispatches", self.posts()[0][1])
+        self.assertFalse(any("/contents/.preview-state/" in c[1] for c in self.calls))
 
     def test_reopen_requires_new_auto_command_before_future_commits(self):
         self.comments = [self.auto_comment(created_at="2026-11-20T09:25:00Z")]
