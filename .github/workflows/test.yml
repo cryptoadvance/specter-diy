@@ -27,6 +27,8 @@ jobs:
           python3 -m compileall ../src ../test
 
   tests:
+    # MicroPython's Unix frozen-import smoke test segfaults on Ubuntu 26.04.
+    # Pin the last verified runner until that compatibility issue is fixed.
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
