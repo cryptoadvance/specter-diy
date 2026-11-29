@@ -137,3 +137,13 @@ secret. The Specter DIY dispatcher itself never receives a PR-comment token.
 
 Previews are experimental and execute PR-controlled code in the browser.
 Never enter a real seed phrase or use real funds.
+
+The dispatcher obtains the original approval comment ID by reading the paired
+simulator's existing `gh-pages/.preview-state/pr/<number>.json` record. It does
+not paginate issue comments. Missing state is not an approval; malformed or
+unavailable state fails closed for auto dispatch and does not prevent an
+independently authorized native CI dispatch. Original command identity,
+current permissions, timestamps and PR open epoch are still checked. Merge
+the companion simulator state update first and verify cross-repository
+Contents API access with the production source token. Reissue existing auto
+approvals after migration.

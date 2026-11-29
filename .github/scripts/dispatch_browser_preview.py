@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Validate a live Specter PR and dispatch its exact preview request."""
+from base64 import b64decode
+from binascii import Error as Base64Error
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -251,63 +253,69 @@ def _issue_open_epoch(repository, number, pr, token):
         raise ValueError("invalid reopen history") from exc
 
 
-def auto_build_status(repository, number, pr, token, bot_login="specter-preview-bot"):
-    """Find the bot's card, then independently verify the original command."""
+def read_comment_state(simulator, number, token):
+    """Read exactly one Git-backed pointer record; never enumerate comments."""
+    if not REPOSITORY_RE.fullmatch(simulator) or type(number) is not int or not 1 <= number <= 9999999:
+        raise ValueError("invalid state lookup identity")
+    path = f".preview-state/pr/{number}.json"
+    try:
+        item = gh("GET", f"/repos/{simulator}/contents/{path}?ref=gh-pages", token)
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            return {}
+        raise
+    if (not isinstance(item, dict) or item.get("type") != "file" or item.get("path") != path or
+            item.get("encoding") != "base64" or type(item.get("size")) is not int or
+            not 0 < item["size"] <= 64 * 1024 or not isinstance(item.get("content"), str) or
+            len(item["content"]) > 96 * 1024):
+        raise ValueError("invalid PR comment state response")
+    try:
+        raw = b64decode(item["content"].replace("\n", ""), validate=True)
+        if len(raw) != item["size"]:
+            raise ValueError("invalid PR comment state size")
+        record = json.loads(raw)
+    except (Base64Error, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid PR comment state encoding") from exc
+    if not isinstance(record, dict) or not isinstance(record.get("comment_state", {}), dict):
+        raise ValueError("invalid PR comment state record")
+    return record.get("comment_state", {})
+
+
+def auto_build_status(repository, number, pr, token, simulator):
+    """Treat the stored ID only as a pointer; revalidate the original command live."""
     if pr.get("state") != "open":
         return False, None
-    if not isinstance(bot_login, str) or not LOGIN_RE.fullmatch(bot_login):
-        raise ValueError("invalid configured preview bot login")
-    query = """query($login:String!,$cursor:String) { user(login:$login) {
-      issueComments(first:100,after:$cursor) { pageInfo { hasNextPage endCursor }
-        nodes { body issue { number repository { nameWithOwner } } } } } }"""
-    cursor = None
-    for _ in range(100):
-        result = gh("POST", "/graphql", token, {"query": query, "variables": {
-            "login": bot_login, "cursor": cursor}})
-        if not isinstance(result, dict) or result.get("errors"):
-            raise ValueError("cannot inspect bot comments")
-        try:
-            page = result["data"]["user"]["issueComments"]
-            for item in page["nodes"]:
-                if not isinstance(item, dict) or not isinstance(item.get("issue"), dict):
-                    continue
-                issue = item["issue"]
-                body = item.get("body")
-                if not isinstance(body, str):
-                    continue
-                if (issue["number"] != number or issue["repository"]["nameWithOwner"].lower() != repository.lower()
-                        or "<!-- specter-web-simulator-preview -->" not in body):
-                    continue
-                markers = re.findall(r"<!-- specter-auto-mode:([1-9][0-9]*) -->", body)
-                if len(markers) != 1:
-                    return False, None
-                comment_id = int(markers[0])
-                try:
-                    comment = gh("GET", f"/repos/{repository}/issues/comments/{comment_id}", token)
-                except RuntimeError as exc:
-                    if "HTTP 404" in str(exc):
-                        return False, comment_id
-                    raise
-                if (not isinstance(comment, dict) or (comment.get("body") or "").strip().lower() != AUTO_COMMAND
-                        or not is_maintainer_command(repository, number, comment, token)):
-                    return False, comment_id
-                if parse_time(comment["created_at"]) <= _issue_open_epoch(repository, number, pr, token):
-                    return False, comment_id
-                return True, comment_id
-            info = page["pageInfo"]
-            if not info["hasNextPage"]:
-                return False, None
-            next_cursor = info["endCursor"]
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
-                raise ValueError("invalid bot comment pagination")
-            cursor = next_cursor
-        except (KeyError, TypeError) as exc:
-            raise ValueError("invalid bot comments response") from exc
-    raise ValueError("bot comment lookup exceeded its page limit")
+    if (not REPOSITORY_RE.fullmatch(repository) or not REPOSITORY_RE.fullmatch(simulator) or
+            repository.split("/", 1)[0].lower() != simulator.split("/", 1)[0].lower()):
+        raise ValueError("invalid paired repository")
+    approval = read_comment_state(simulator, number, token).get("approval")
+    if approval is None:
+        return False, None
+    if (not isinstance(approval, dict) or type(approval.get("active")) is not bool or
+            type(approval.get("comment_id")) is not int or approval["comment_id"] <= 0):
+        raise ValueError("invalid stored approval pointer")
+    if not approval["active"]:
+        return False, None
+    comment_id = approval["comment_id"]
+    created_at = parse_time(approval.get("created_at"))
+    try:
+        comment = gh("GET", f"/repos/{repository}/issues/comments/{comment_id}", token)
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            return False, comment_id
+        raise
+    if (not isinstance(comment, dict) or comment.get("id") != comment_id or
+            (comment.get("body") or "").strip().lower() != AUTO_COMMAND or
+            not is_maintainer_command(repository, number, comment, token) or
+            parse_time(comment["created_at"]) != created_at or
+            created_at <= _issue_open_epoch(repository, number, pr, token)):
+        return False, comment_id
+    return True, comment_id
 
 
 def auto_build_approved(repository, number, pr, token):
-    return auto_build_status(repository, number, pr, token)[0]
+    simulator = f"{repository.split('/', 1)[0]}/specter-diy-web-simulator"
+    return auto_build_status(repository, number, pr, token, simulator)[0]
 
 
 def dispatch_to_service(request, simulator, token, workflow=SIMULATOR_WORKFLOW):
@@ -401,7 +409,12 @@ def main():
             repository.rsplit("/", 1)[1].lower() != "specter-diy"):
         raise ValueError("invalid Specter repository")
 
-    bot_login = env.get("SPECTER_PREVIEW_BOT_LOGIN", "").strip() or "specter-preview-bot"
+    simulator = env.get("WEB_SIMULATOR_REPOSITORY", "").strip()
+    if not simulator:
+        simulator = f"{repository.split('/', 1)[0]}/specter-diy-web-simulator"
+    if (not REPOSITORY_RE.fullmatch(simulator) or
+            simulator.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower()):
+        raise ValueError("invalid paired simulator repository")
     action = "build"
     invalid_auto_comment = None
     if event_name == "issue_comment":
@@ -417,7 +430,13 @@ def main():
         number, pr = checked
         # The pull_request_target synchronize event owns builds for auto-approved
         # PRs. Avoid dispatching the same SHA again when native CI also starts.
-        approved, invalid_auto_comment = auto_build_status(repository, number, pr, token, bot_login)
+        try:
+            approved, invalid_auto_comment = auto_build_status(repository, number, pr, token, simulator)
+        except (RuntimeError, ValueError, TypeError, KeyError):
+            # The native CI route is independently authorized. State outages
+            # must not suppress it; a duplicate is safer than a missing build.
+            print("Auto-mode lookup unavailable; continuing authorized native CI dispatch", file=sys.stderr)
+            approved = False
         if approved:
             return
     else:
@@ -438,21 +457,20 @@ def main():
     if not current(request, token):
         return
 
-    simulator = env.get("WEB_SIMULATOR_REPOSITORY", "").strip()
-    if not simulator:
-        simulator = f"{repository.split('/', 1)[0]}/specter-diy-web-simulator"
-    # Reuse the existing same-owner guard from request_from_environment().
     dispatch_token = env["WEB_SIMULATOR_DISPATCH_TOKEN"]
     if event_name == "issue_comment" and command == AUTO_COMMAND:
         dispatch_to_service({"pr_number": number, "comment_id": env["COMMENT_ID"], "action": "set"},
                             simulator, dispatch_token, AUTO_MODE_WORKFLOW)
     if event_name == "workflow_run" and invalid_auto_comment:
-        dispatch_to_service({"pr_number": number, "comment_id": invalid_auto_comment, "action": "clear"},
-                            simulator, dispatch_token, AUTO_MODE_WORKFLOW)
+        try:
+            dispatch_to_service({"pr_number": number, "comment_id": invalid_auto_comment, "action": "clear"},
+                                simulator, dispatch_token, AUTO_MODE_WORKFLOW)
+        except RuntimeError:
+            print("Auto-mode display refresh failed; continuing authorized native CI dispatch", file=sys.stderr)
     if event_name == "pull_request_target" and action == "build":
         approved, comment_id = (False, None)
         if env.get("GITHUB_EVENT_ACTION") == "synchronize":
-            approved, comment_id = auto_build_status(repository, number, pr, token, bot_login)
+            approved, comment_id = auto_build_status(repository, number, pr, token, simulator)
         if comment_id and not approved:
             dispatch_to_service({"pr_number": number, "comment_id": comment_id, "action": "clear"},
                                 simulator, dispatch_token, AUTO_MODE_WORKFLOW)

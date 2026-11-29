@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Security and behavior tests for the approval-gated paired preview dispatcher."""
+from base64 import b64encode
+import json
 from pathlib import Path
 from unittest.mock import patch
 import os
@@ -76,14 +78,15 @@ class DispatchTests(unittest.TestCase):
             return [self.pr]
         if path == f"/repos/{BASE}/pulls/391":
             return self.pr
+        if path == f"/repos/{SERVICE}/contents/.preview-state/pr/391.json?ref=gh-pages":
+            if not self.comments:
+                raise RuntimeError("GitHub API GET returned HTTP 404")
+            raw = json.dumps({"comment_state": {"approval": {
+                "comment_id": 71, "active": True,
+                "created_at": self.comments[0]["created_at"]}}}).encode()
+            return {"type": "file", "path": ".preview-state/pr/391.json", "size": len(raw),
+                    "encoding": "base64", "content": b64encode(raw).decode()}
         if path == "/graphql":
-            if "issueComments" in data["query"]:
-                nodes = []
-                if self.comments:
-                    nodes = [{"body": "<!-- specter-web-simulator-preview -->\n<!-- specter-auto-mode:71 -->",
-                              "issue": {"number": 391, "repository": {"nameWithOwner": BASE}}}]
-                return {"data": {"user": {"issueComments": {"nodes": nodes,
-                    "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}
             reopened = [e for e in self.events if e["event"] == "reopened"]
             nodes = [{"createdAt": reopened[-1]["created_at"]}] if reopened else []
             return {"data": {"repository": {"pullRequest": {"state": "OPEN",
@@ -221,6 +224,36 @@ class DispatchTests(unittest.TestCase):
         self.invoke("pull_request_target", PR_NUMBER="391", GITHUB_EVENT_ACTION="synchronize")
         self.assertEqual(len(self.posts()), 1)
         self.assertIn("/preview.yml/dispatches", self.posts()[0][1])
+
+    def test_native_ci_survives_state_lookup_failure(self):
+        original = self.gh
+        def unavailable(method, path, token, data=None):
+            if "/contents/.preview-state/" in path:
+                raise RuntimeError("GitHub API GET returned HTTP 503")
+            return original(method, path, token, data)
+        with patch.dict(os.environ, environ()), patch.object(app, "gh", side_effect=unavailable):
+            app.main()
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("/preview.yml/dispatches", self.posts()[0][1])
+
+    def test_auto_lookup_failure_never_authorizes_unapproved_code(self):
+        original = self.gh
+        def unavailable(method, path, token, data=None):
+            if "/contents/.preview-state/" in path:
+                raise RuntimeError("GitHub API GET returned HTTP 503")
+            return original(method, path, token, data)
+        env = {**environ("pull_request_target"), "PR_NUMBER": "391", "GITHUB_EVENT_ACTION": "synchronize"}
+        with patch.dict(os.environ, env), patch.object(app, "gh", side_effect=unavailable):
+            with self.assertRaises(RuntimeError):
+                app.main()
+        self.assertFalse(self.posts())
+
+    def test_state_pointer_never_scans_comments(self):
+        self.comments = [self.auto_comment()]
+        self.invoke("pull_request_target", PR_NUMBER="391", GITHUB_EVENT_ACTION="synchronize")
+        self.assertEqual(len([c for c in self.calls if "/contents/.preview-state/" in c[1]]), 1)
+        self.assertFalse(any("/issues/391/comments?" in c[1] for c in self.calls))
+        self.assertFalse(any(c[1] == "/graphql" and "issueComments" in c[3]["query"] for c in self.calls))
 
     def test_native_ci_does_not_duplicate_auto_build(self):
         self.comments = [self.auto_comment()]
