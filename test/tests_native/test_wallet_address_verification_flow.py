@@ -237,7 +237,8 @@ class WalletAddressVerificationFlowTest(TestCase):
     def test_raw_address_search_continues_to_next_batch(self):
         app = get_wallets_app(self.keystore, "regtest")
         address, _ = app.manager.wallets[0].get_address(26, app.manager.network, 1)
-        result, screens = self._process_qr(app, address)
+        with patch.object(wallet_manager_module, "add_label", return_value=_DummyLabel()):
+            result, screens = self._process_qr(app, address)
         self.assertTrue(result)
         self.assertIsInstance(screens[1], _DummyPrompt)
         self.assertEqual(screens[-1].args[2], 26)
