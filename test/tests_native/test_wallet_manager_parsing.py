@@ -142,8 +142,8 @@ class WalletManagerParsingTest(TestCase):
             self.assertEqual(self.manager.normalize_verification_address(address), address.lower())
 
         liquid = LWalletManager.__new__(LWalletManager)
-        output_script = script.Script(b"\\x00\\x14" + b"\\x11" * 20)
-        key = ec.PrivateKey(b"\\x00" * 31 + b"\\x01").get_public_key()
+        output_script = script.Script(b"\x00\x14" + b"\x11" * 20)
+        key = ec.PrivateKey(b"\x00" * 31 + b"\x01").get_public_key()
         for network in ("liquidv1", "liquidtestnet", "elementsregtest"):
             address = liquid_address(output_script, key, network=LIQUID_NETWORKS[network])
             strict = StrictString(address.upper())
