@@ -217,6 +217,8 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("/preview.yml/dispatches", self.posts()[1][1])
         self.assertEqual(self.posts()[0][3]["inputs"]["head_sha"],
                          self.posts()[1][3]["inputs"]["head_sha"])
+        self.assertEqual(self.posts()[0][3]["inputs"]["base_sha"],
+                         self.posts()[1][3]["inputs"]["base_sha"])
         self.assertNotIn("force_rebuild", self.posts()[1][3]["inputs"])
 
     def test_read_only_build_auto_comment_cannot_trigger(self):

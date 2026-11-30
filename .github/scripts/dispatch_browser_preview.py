@@ -168,7 +168,7 @@ SIMULATOR_WORKFLOW_INPUTS = (
     "force_rebuild",
 )
 APPROVAL_WORKFLOW_INPUTS = ("pr_number", "head_sha", "source_updated_at")
-AUTO_MODE_WORKFLOW_INPUTS = ("pr_number", "comment_id", "action", "head_sha")
+AUTO_MODE_WORKFLOW_INPUTS = ("pr_number", "comment_id", "action", "head_sha", "base_sha")
 
 
 def has_write_access(repository, username, token):
@@ -460,7 +460,8 @@ def main():
     dispatch_token = env["WEB_SIMULATOR_DISPATCH_TOKEN"]
     if event_name == "issue_comment" and command == AUTO_COMMAND:
         dispatch_to_service({"pr_number": number, "comment_id": env["COMMENT_ID"],
-                             "action": "set", "head_sha": request["head_sha"]},
+                             "action": "set", "head_sha": request["head_sha"],
+                             "base_sha": request["base_sha"]},
                             simulator, dispatch_token, AUTO_MODE_WORKFLOW)
     if event_name == "pull_request_target" and action == "build":
         approved, comment_id = (False, None)
