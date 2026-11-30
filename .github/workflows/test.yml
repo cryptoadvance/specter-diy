@@ -41,8 +41,8 @@ jobs:
             paired-web-simulator/.github/workflows
 
   tests:
-    # MicroPython Unix frozen-import smoke currently segfaults on Ubuntu 26.04;
-    # pin the last verified runner until compatibility is fixed upstream.
+    # MicroPython's Unix frozen-import smoke test segfaults on Ubuntu 26.04.
+    # Pin the last verified runner until that compatibility issue is fixed.
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
