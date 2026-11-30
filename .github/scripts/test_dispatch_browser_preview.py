@@ -215,6 +215,8 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 2)
         self.assertIn("/auto-mode.yml/dispatches", self.posts()[0][1])
         self.assertIn("/preview.yml/dispatches", self.posts()[1][1])
+        self.assertEqual(self.posts()[0][3]["inputs"]["head_sha"],
+                         self.posts()[1][3]["inputs"]["head_sha"])
         self.assertNotIn("force_rebuild", self.posts()[1][3]["inputs"])
 
     def test_read_only_build_auto_comment_cannot_trigger(self):
@@ -311,6 +313,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 2)
         self.assertIn("/auto-mode.yml/dispatches", self.posts()[0][1])
         self.assertEqual(self.posts()[0][3]["inputs"]["action"], "clear")
+        self.assertNotIn("head_sha", self.posts()[0][3]["inputs"])
         self.assertIn("/approval.yml/dispatches", self.posts()[1][1])
 
     def test_writer_permission_is_rechecked_for_auto_on_each_commit(self):
