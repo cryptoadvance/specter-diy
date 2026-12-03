@@ -11,7 +11,7 @@ from platform import CriticalErrorWipeImmediately
 from binascii import hexlify, unhexlify
 from rng import get_random_bytes
 from embit import ec, bip39, bip32
-from helpers import tagged_hash
+from helpers import tagged_hash, consteq
 from gui.screens import Alert, PinScreen, Menu, MnemonicScreen, InputScreen
 
 
@@ -134,11 +134,11 @@ class FlashKeyStore(RAMKeyStore):
         # calculate hmac with entered PIN
         key = tagged_hash("pin", self.secret)
         pin_hmac = hmac.new(key=key, msg=pin.encode(), digestmod="sha256").digest()
-        # check hmac is the same
-        if pin_hmac != self.pin:
-            # wipe only if the LAST attempt was just used up -
-            # the counter is decreased before verification to
-            # protect against power-cut rewind attacks
+        # Check the HMAC with a constant-time comparison (L6).
+        if not consteq(pin_hmac, self.pin):
+            # The counter is decreased before verification to protect against
+            # power-cut rewind attacks. Wipe only when the final attempt was
+            # actually wrong.
             if self._pin_attempts_left <= 0:
                 self._wipe_critical("No more PIN attempts!\nWipe!")
             raise PinError(
