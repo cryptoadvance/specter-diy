@@ -37,11 +37,16 @@ jobs:
     name: Build reproducible firmware
     runs-on: ubuntu-24.04
 
+    defaults:
+      run:
+        working-directory: source
+
     env:
       BUILD_REF: ${{ github.event.client_payload.ref }}
 
     steps:
       - name: Require the master version of this workflow
+        working-directory: ${{ github.workspace }}
         env:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           REPO: ${{ github.repository }}
@@ -62,11 +67,18 @@ jobs:
           fi
           echo "OK: running the master version of this workflow."
 
+      - name: Checkout trusted build orchestration
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+
       - name: Checkout exact source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.BUILD_REF || github.sha }}
-          submodules: recursive
+          path: source
           fetch-depth: 0
           persist-credentials: false
 
@@ -87,6 +99,7 @@ jobs:
             exit 1
           fi
 
+          git submodule update --init --recursive
           echo "OK: build ref is contained in origin/master history."
 
       - name: Record exact build inputs
@@ -131,44 +144,9 @@ jobs:
           echo "BOOT_THRESHOLD=$BOOT_THRESHOLD" >> "$GITHUB_ENV"
           echo "MAIN_THRESHOLD=$MAIN_THRESHOLD" >> "$GITHUB_ENV"
 
-      - name: Configure production public keys
-        run: |
-          cp bootloader/keys/production/pubkeys.c \
-             bootloader/keys/selfsigned/pubkeys.c
-
-      - name: Build reproducible Docker image
-        run: |
-          docker build \
-            --platform linux/amd64 \
-            -t specter-reproducible .
-
-      - name: Build unsigned release firmware
+      - name: Build unsigned release firmware using trusted orchestration
         shell: bash
-        run: |
-          set -euo pipefail
-
-          docker run --rm \
-            --platform linux/amd64 \
-            -v "$PWD:/app" \
-            -e HOST_UID="$(id -u)" \
-            -e HOST_GID="$(id -g)" \
-            specter-reproducible \
-            ./build_firmware.sh \
-              main \
-              bootloader \
-              assemble \
-              hash \
-              ownership \
-            | tee build.log
-
-          if [ ! -f release/sha256.txt ]; then
-            echo "ERROR: Build did not create release/sha256.txt"
-            exit 1
-          fi
-
-          # This manifest is PRE-SIGN only.
-          # Rename it so it cannot be confused with the final release manifest.
-          mv release/sha256.txt release/sha256.presign.txt
+        run: bash "$GITHUB_WORKSPACE/trusted/tools/build-production-firmware.sh"
 
       - name: Derive firmware signing message from the built binary
         shell: bash
@@ -204,7 +182,7 @@ jobs:
 
           KEYSET_HASH="$(
             awk '{print $1}' \
-              release/meta/production-pubkeys.sha256
+              source/release/meta/production-pubkeys.sha256
           )"
 
           {
@@ -290,11 +268,11 @@ jobs:
         with:
           name: specter-reproducible-build
           path: |
-            release/specter_upgrade.bin
-            release/specter_upgrade_unsigned.bin
-            release/initial_firmware.bin
-            release/sha256.presign.txt
-            release/meta/
-            build.log
+            source/release/specter_upgrade.bin
+            source/release/specter_upgrade_unsigned.bin
+            source/release/initial_firmware.bin
+            source/release/sha256.presign.txt
+            source/release/meta/
+            source/build.log
           retention-days: 90
           if-no-files-found: error
