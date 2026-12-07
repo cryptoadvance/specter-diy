@@ -1,0 +1,28 @@
+name: Production build contract
+
+on:
+  pull_request:
+    paths:
+      - 'tools/build-production-firmware.sh'
+      - 'tools/tests/test_production_build.sh'
+      - '.github/workflows/production-build-contract.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'tools/build-production-firmware.sh'
+      - 'tools/tests/test_production_build.sh'
+      - '.github/workflows/production-build-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash -n tools/build-production-firmware.sh tools/tests/test_production_build.sh
+      - run: bash tools/tests/test_production_build.sh
