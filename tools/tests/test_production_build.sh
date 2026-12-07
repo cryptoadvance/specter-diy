@@ -2,6 +2,15 @@
 # Offline orchestration tests. Docker is mocked; no real firmware is produced.
 set -euo pipefail
 script="$(cd "$(dirname "$0")/.." && pwd)/build-production-firmware.sh"
+repo_root="$(cd "$(dirname "$script")/.." && pwd)"
+workflow="$repo_root/.github/workflows/reproducible-build.yml"
+grep -Fq 'working-directory: source' "$workflow"
+grep -Fq 'release/meta/production-pubkeys.sha256' "$workflow"
+if grep -Fq 'source/release/meta/production-pubkeys.sha256' "$workflow"; then
+  echo "Summary path must be relative to source/ working directory" >&2
+  exit 1
+fi
+grep -Fq 'bash "$GITHUB_WORKSPACE/trusted/tools/build-production-firmware.sh"' "$workflow"
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/bin"

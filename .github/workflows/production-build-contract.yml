@@ -6,12 +6,14 @@ on:
       - 'tools/build-production-firmware.sh'
       - 'tools/tests/test_production_build.sh'
       - '.github/workflows/production-build-contract.yml'
+      - '.github/workflows/reproducible-build.yml'
   push:
     branches: [master]
     paths:
       - 'tools/build-production-firmware.sh'
       - 'tools/tests/test_production_build.sh'
       - '.github/workflows/production-build-contract.yml'
+      - '.github/workflows/reproducible-build.yml'
 
 permissions:
   contents: read

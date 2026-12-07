@@ -182,7 +182,7 @@ jobs:
 
           KEYSET_HASH="$(
             awk '{print $1}' \
-              source/release/meta/production-pubkeys.sha256
+              release/meta/production-pubkeys.sha256
           )"
 
           {
