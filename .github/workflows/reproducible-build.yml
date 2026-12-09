@@ -102,12 +102,14 @@ jobs:
           git submodule update --init --recursive
           echo "OK: build ref is contained in origin/master history."
 
+      - name: Prepare clean release output directory
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/trusted/tools/build-production-firmware.sh" --prepare
+
       - name: Record exact build inputs
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p release/meta
 
           git rev-parse HEAD \
             > release/meta/source-commit.txt
@@ -159,19 +161,35 @@ jobs:
           MESSAGE="$(
             docker run --rm \
               --platform linux/amd64 \
-              -v "$PWD:/app" \
+              --network none \
+              -v "$PWD:/app:ro" \
               specter-reproducible \
               python3 ./bootloader/tools/upgrade-generator.py \
                 message ./release/specter_upgrade.bin
           )"
 
-          if [ -z "$MESSAGE" ]; then
-            echo "ERROR: empty firmware signing message."
+          if [ -z "$MESSAGE" ] || [[ "$MESSAGE" == *$'\n'* || "$MESSAGE" == *$'\r'* ]]; then
+            echo "ERROR: signing message is empty or contains line breaks."
             exit 1
           fi
 
           printf '%s\n' "$MESSAGE" > release/meta/signing-message.txt
-          echo "SIGNING_MESSAGE=$MESSAGE" >> "$GITHUB_ENV"
+          printf 'SIGNING_MESSAGE=%s\n' "$MESSAGE" >> "$GITHUB_ENV"
+
+      - name: Verify pre-sign artifacts after metadata write
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for artifact in initial_firmware.bin specter_upgrade.bin specter_upgrade_unsigned.bin; do
+            [[ -f "release/$artifact" && ! -L "release/$artifact" && -s "release/$artifact" ]]
+          done
+          [[ -f release/meta/signing-message.txt && ! -L release/meta/signing-message.txt && -s release/meta/signing-message.txt ]]
+          [[ -f release/sha256.presign.txt && ! -L release/sha256.presign.txt && -s release/sha256.presign.txt ]]
+          (
+            cd release
+            sha256sum --check sha256.presign.txt
+          )
 
       - name: Create reproducible build summary
         shell: bash

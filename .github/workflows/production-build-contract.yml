@@ -26,5 +26,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: bash -n tools/build-production-firmware.sh tools/tests/test_production_build.sh
+      - run: bash -n tools/build-production-firmware.sh
+      - run: bash -n tools/tests/test_production_build.sh
       - run: bash tools/tests/test_production_build.sh
