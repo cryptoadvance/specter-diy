@@ -3,7 +3,15 @@ from platform import fpath
 import os
 import platform
 from binascii import hexlify
+import lvgl as lv
+from gui.common import add_button
+from gui.decorators import on_release
+from gui.screens.settings import HostSettings
+from gui.screens import Alert, Prompt
 from helpers import a2b_base64_stream
+
+DELETE_FILE_ACTION = "__delete_file__"
+FORMAT_SD_ACTION = "__format_sd__"
 
 class SDHost(Host):
     """
@@ -68,36 +76,198 @@ class SDHost(Host):
             return fname
         return fname[:18]+"..."+fname[-12:]
 
-    async def select_file(self, extensions):
-        files = sum([
-            [
-                f[0] for f in os.ilistdir(self.sdpath)
-                if f[0].lower().endswith(ext)
-                and f[1] == 0x8000
-            ] for ext in extensions
-        ], [])
-        
-        if len(files) == 0:
-            raise HostError("\n\nNo matching files found on the SD card\nAllowed: %s" % ", ".join(extensions))
-        # elif len(files) == 1:
-        #     return self.sdpath+"/"+ files[0]
-        
+    def _safe_sd_filepath(self, fname):
+        if not fname or fname in (".", "..") or "/" in fname or "\\" in fname:
+            raise HostError("Invalid SD card filename")
+        root = self.sdpath.rstrip("/")
+        return root + "/" + fname
+
+    def _list_matching_files(self, extensions):
+        files = []
+        seen = set()
+        for entry in os.ilistdir(self.sdpath):
+            if entry[1] != 0x8000:
+                continue
+            name = entry[0]
+            lower = name.lower()
+            if any(lower.endswith(ext) for ext in extensions) and name not in seen:
+                seen.add(name)
+                files.append(name)
         files.sort()
-        buttons = []
-        for ext in extensions:
-            title = [(None, ext+" files")]
-            barr = [
-                (self.sdpath+"/"+f, self.truncate(f))
-                for f in files
-                if f.lower().endswith(ext)
+        return files
+
+    async def delete_file(self, files):
+        if len(files) == 0:
+            return None
+        buttons = [
+            (self._safe_sd_filepath(f), self.truncate(f))
+            for f in files
+        ]
+        buttons += [
+            (None, None),
+            (None, "Danger zone"),
+            (FORMAT_SD_ACTION, lv.SYMBOL.TRASH + " Format entire SD card"),
+        ]
+        choice = await self.manager.gui.menu(
+            buttons,
+            title="Delete SD card file",
+            note="Select a file to securely overwrite and delete.",
+            last=(None, "Cancel"),
+        )
+        if choice is None:
+            return None
+        if choice == FORMAT_SD_ACTION:
+            if await self.format_sd_card():
+                return FORMAT_SD_ACTION
+            return None
+        root_prefix = self.sdpath.rstrip("/") + "/"
+        basename = choice.split("/")[-1]
+        if not choice.startswith(root_prefix) or basename in ("", ".", "..") or "/" in choice[len(root_prefix):] or "\\" in choice[len(root_prefix):]:
+            raise HostError("Invalid SD card file path")
+        confirm = await self.manager.gui.prompt(
+            "Delete file?",
+            "Securely overwrite and delete %s from the SD card?\n\nThis cannot be undone." % basename,
+        )
+        if not confirm:
+            return None
+        try:
+            platform.secure_delete_file(choice)
+        except Exception as e:
+            raise HostError("Failed to delete %s:\n%s" % (basename, e))
+        await self.manager.gui.alert(
+            "Deleted",
+            "%s was securely deleted from the SD card." % basename,
+        )
+        return choice
+
+    async def format_sd_card(self, show_screen=None):
+        if not platform.sdcard.is_present:
+            if show_screen is not None:
+                await show_screen(Alert("Error!", "\n\nSD card is not inserted.", button_text="Close"))
+                return False
+            raise HostError("SD card is not inserted")
+
+        msg = (
+            "This will securely overwrite and erase ALL data on the SD card, "
+            "including transactions, wallet descriptors, and backups.\n\n"
+            "This cannot be undone."
+        )
+        if show_screen is not None:
+            confirm = await show_screen(
+                Prompt(
+                    "Format SD card?",
+                    msg,
+                    confirm_text="Format",
+                    cancel_text="Cancel",
+                    warning="ALL SD CARD DATA WILL BE LOST!",
+                )
+            )
+        else:
+            confirm = await self.manager.gui.prompt("Format SD card?", msg)
+        if not confirm:
+            return False
+
+        loader_shown = False
+        if self.manager is not None and hasattr(self.manager.gui, "show_loader"):
+            self.manager.gui.show_loader(
+                title="Formatting SD card...",
+                text="Overwriting and formatting SD card.\nDo not remove the card.",
+            )
+            loader_shown = True
+        try:
+            await platform.sdcard.erase_and_format(sdpath=self.sdpath)
+        except Exception as e:
+            if show_screen is not None:
+                await show_screen(
+                    Alert("Error!", "\n\nFailed to format SD card:\n%s" % e, button_text="Close")
+                )
+                return False
+            raise HostError("Failed to format SD card:\n%s" % e)
+        finally:
+            if loader_shown and hasattr(self.manager.gui, "hide_loader"):
+                self.manager.gui.hide_loader()
+
+        if show_screen is not None:
+            await show_screen(
+                Alert(
+                    "Success!",
+                    "\n\nSD card was securely wiped and formatted.",
+                    button_text="Close",
+                )
+            )
+        else:
+            await self.manager.gui.alert(
+                "SD card formatted",
+                "All data on the SD card was securely wiped and formatted.",
+            )
+        return True
+
+    async def settings_menu(self, show_screen, keystore):
+        title = self.settings_button or "SD card"
+        controls = [{
+            "label": "Enable " + title,
+            "hint": "This setting will completely enable or disable this communication channel and remove corresponding button from the main menu",
+            "value": self.settings["enabled"],
+        }]
+        scr = HostSettings(controls, title=title)
+        format_y = getattr(scr, "next_y", 200) + 30
+        add_button(
+            lv.SYMBOL.TRASH + " Format SD card",
+            on_release(lambda: scr.set_value(FORMAT_SD_ACTION)),
+            scr=getattr(scr, "page", scr),
+            y=format_y,
+        )
+        res = await show_screen(scr)
+        if res == FORMAT_SD_ACTION:
+            await self.format_sd_card(show_screen=show_screen)
+            return await self.settings_menu(show_screen, keystore)
+        if res:
+            self.settings["enabled"] = res[0]
+            self.save_settings(keystore)
+            await show_screen(Alert("Success!", "\n\nSettings updated!", button_text="Close"))
+
+    async def select_file(self, extensions):
+        deleted_any = False
+        while True:
+            files = self._list_matching_files(extensions)
+
+            if len(files) == 0:
+                if deleted_any:
+                    return None
+                raise HostError("\n\nNo matching files found on the SD card\nAllowed: %s" % ", ".join(extensions))
+
+            buttons = []
+            for ext in extensions:
+                title = [(None, ext+" files")]
+                barr = [
+                    (self._safe_sd_filepath(f), self.truncate(f))
+                    for f in files
+                    if f.lower().endswith(ext)
+                ]
+                if len(barr) == 0:
+                    buttons += [(None, "%s files - No files" % ext)]
+                else:
+                    buttons += title + barr
+            buttons += [
+                (None, None),
+                (None, "SD card management"),
+                (DELETE_FILE_ACTION, lv.SYMBOL.TRASH + " Delete file..."),
+                (FORMAT_SD_ACTION, lv.SYMBOL.TRASH + " Format SD card"),
             ]
-            if len(barr) == 0:
-                buttons += [(None, "%s files - No files" % ext)]
-            else:
-                buttons += title + barr
-        
-        fname = await self.manager.gui.menu(buttons, title="Select a file", last=(None, "Cancel"))
-        return fname
+
+            fname = await self.manager.gui.menu(buttons, title="Select a file", last=(None, "Cancel"))
+            if fname == DELETE_FILE_ACTION:
+                res = await self.delete_file(files)
+                if res == FORMAT_SD_ACTION:
+                    return None
+                if res is not None:
+                    deleted_any = True
+                continue
+            if fname == FORMAT_SD_ACTION:
+                if await self.format_sd_card():
+                    return None
+                continue
+            return fname
 
     def completed_filename(self, filename):
         suffix = "" if self.parent is None else ("."+hexlify(self.parent.fingerprint).decode())

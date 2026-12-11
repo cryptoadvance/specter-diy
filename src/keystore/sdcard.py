@@ -149,20 +149,23 @@ class SDKeyStore(FlashKeyStore):
         file = await self.select_file()
         if file is None:
             return False
-        # mount sd before check
-        if platform.sdcard.is_present and file.startswith(self.sdpath):
+        is_sd = file.startswith(self.sdpath.rstrip("/") + "/")
+        if is_sd:
+            if not platform.sdcard.is_present:
+                raise KeyStoreError("SD card is not inserted.")
             platform.sdcard.mount()
-        if not platform.file_exists(file):
-            raise KeyStoreError("File not found.")
         try:
-            os.remove(file)
-        except Exception as e:
-            print(e)
-            raise KeyStoreError("Failed to delete file '%s'" % file)
+            if not platform.file_exists(file):
+                raise KeyStoreError("File not found.")
+            try:
+                platform.secure_delete_file(file)
+            except Exception as e:
+                print(e)
+                raise KeyStoreError("Failed to delete file '%s'" % file)
         finally:
-            if platform.sdcard.is_present and file.startswith(self.sdpath):
+            if is_sd and platform.sdcard.is_present:
                 platform.sdcard.unmount()
-            return True
+        return True
 
     async def storage_menu(self):
         """Manage storage, return True if new key was loaded"""
