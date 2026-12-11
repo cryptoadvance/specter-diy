@@ -52,6 +52,30 @@ def maybe_mkdir(path):
         os.sync()
 
 
+SECURE_DELETE_CHUNK_SIZE = 4096
+SD_ERASE_CHUNK_BLOCKS = 128
+
+
+def _sync_strict():
+    if hasattr(os, "sync"):
+        os.sync()
+
+
+def _validate_block_geometry(bdev):
+    block_count = bdev.ioctl(4, None)
+    block_size = bdev.ioctl(5, None)
+    if (
+        not isinstance(block_count, int)
+        or isinstance(block_count, bool)
+        or block_count <= 0
+        or not isinstance(block_size, int)
+        or isinstance(block_size, bool)
+        or block_size <= 0
+    ):
+        raise RuntimeError("Invalid SD card block geometry")
+    return block_count, block_size
+
+
 class SDCard:
     _mounted = False
 
@@ -105,6 +129,62 @@ class SDCard:
         self._sd.power(False)
         if self._led is not None:
             self._led.off()
+
+    async def erase_and_format(self, sdpath=None, progress_cb=None):
+        """Securely overwrite all SD card data with zeros and reformat as FAT."""
+        import asyncio
+
+        def _notify(fraction):
+            if progress_cb is not None:
+                try:
+                    progress_cb(fraction)
+                except Exception as e:
+                    print("SD format progress error:", e)
+
+        if not self.is_present:
+            raise RuntimeError("SD card is not present")
+        if self._mounted:
+            self.unmount()
+
+        if simulator:
+            target = sdpath if sdpath is not None else fpath("/sd")
+            _notify(0.0)
+            secure_delete_tree(target, include_self=False)
+            _notify(1.0)
+            await asyncio.sleep(0)
+            return True
+
+        if self._led is not None:
+            self._led.on()
+        try:
+            self._sd.power(True)
+            block_count, block_size = _validate_block_geometry(self._sd)
+            chunk_blocks = min(SD_ERASE_CHUNK_BLOCKS, block_count)
+            buf = bytearray(chunk_blocks * block_size)
+            mv = memoryview(buf)
+            offset = 0
+            _notify(0.0)
+            while offset < block_count:
+                n = min(chunk_blocks, block_count - offset)
+                view = buf if n == chunk_blocks else mv[: n * block_size]
+                self._sd.writeblocks(offset, view)
+                offset += n
+                _notify(offset / block_count)
+                await asyncio.sleep(0)
+            os.VfsFat.mkfs(self._sd)
+            _notify(1.0)
+            return True
+        except RuntimeError:
+            raise
+        except Exception as e:
+            raise RuntimeError("Failed to erase and format SD card: %s" % e)
+        finally:
+            try:
+                self._sd.power(False)
+            except Exception as e:
+                print("SD power-off error:", e)
+            if self._led is not None:
+                self._led.off()
 
     def __enter__(self):
         self.mount()
@@ -278,6 +358,73 @@ def file_exists(fname: str) -> bool:
         return True
     except:
         return False
+
+
+def secure_delete_file(path):
+    """Overwrite file contents with zeros in-place, sync, and unlink."""
+    if not path:
+        raise RuntimeError("Path is not specified")
+    st = os.stat(path)
+    if st[0] & 0x4000:
+        raise OSError("Path is a directory: %s" % path)
+    size = st[6]
+    with open(path, "r+b") as f:
+        if size > 0:
+            buf = bytearray(min(size, SECURE_DELETE_CHUNK_SIZE))
+            mv = memoryview(buf)
+            remaining = size
+            while remaining > 0:
+                to_write = min(remaining, len(buf))
+                written = f.write(buf if to_write == len(buf) else mv[:to_write])
+                if written is None or written <= 0:
+                    raise OSError("Short write while overwriting %s" % path)
+                remaining -= written
+            f.flush()
+            if hasattr(os, "fsync") and hasattr(f, "fileno"):
+                os.fsync(f.fileno())
+    _sync_strict()
+    os.remove(path)
+    _sync_strict()
+
+
+def secure_delete_tree(path, include_self=False):
+    """Recursively overwrite and delete all files and directories under path."""
+    if path is None:
+        raise RuntimeError("Path is not specified")
+    path = path.rstrip("/")
+    errors = []
+    for entry in os.ilistdir(path):
+        name = entry[0]
+        if name in (".", ".."):
+            continue
+        f = "%s/%s" % (path, name)
+        if entry[1] == 0x8000:
+            try:
+                secure_delete_file(f)
+            except Exception as e:
+                errors.append((f, e))
+        elif entry[1] == 0x4000:
+            try:
+                secure_delete_tree(f, include_self=True)
+            except Exception as e:
+                errors.append((f, e))
+        else:
+            try:
+                os.remove(f)
+            except Exception as e:
+                errors.append((f, e))
+    if errors:
+        raise RuntimeError(
+            "Failed to securely delete %d item(s) in %s: %s"
+            % (len(errors), path, errors[0][1])
+        )
+    remaining = [e[0] for e in os.ilistdir(path) if e[0] not in (".", "..")]
+    if len(remaining) == 0:
+        if include_self:
+            os.rmdir(path)
+            _sync_strict()
+        return True
+    raise RuntimeError("Failed to delete folder %s" % path)
 
 
 def delete_recursively(path, include_self=False):
